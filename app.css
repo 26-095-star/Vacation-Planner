@@ -1,0 +1,65 @@
+/* 공통: 색, 글씨체, 사이트 메뉴, 움직임 (모든 화면에서 항상 켜져 있어요) */
+:root{
+  color-scheme:light dark;
+  --font:"Pretendard Variable",Pretendard,system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;
+  --page:light-dark(#f5f5f3,#0e131b); --card:light-dark(#fff,#19212d); --fill:light-dark(#f0f0ed,#232d3b);
+  --ink:light-dark(#15202d,#eaeff5); --mute:light-dark(#626c78,#9ba7b5); --line:light-dark(#e6e6e1,#2b3645);
+  --navy:light-dark(#213a5a,#1d3350); --head:light-dark(#213a5a,#2a4a70); --acc:light-dark(#e8743b,#f2945f); --acc-soft:light-dark(#fdeadf,#3a2416);
+  --shadow:0 1px 2px light-dark(rgba(21,32,45,.05),transparent),0 6px 20px light-dark(rgba(21,32,45,.05),transparent);
+  --out:cubic-bezier(.2,.8,.2,1); --spring:cubic-bezier(.3,1.5,.5,1);
+  --court-art:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 300' fill='none' stroke='%23fff' stroke-opacity='.08' stroke-width='3'%3E%3Cpath d='M400 20H330a130 130 0 0 0 0 260h70M400 95H250v110h150'/%3E%3Ccircle cx='250' cy='150' r='55'/%3E%3C/svg%3E");
+}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+html,body{overflow-x:clip} /* 화면이 옆으로 미끄러질 때 폭이 잠깐 넓어져 아래 탭이 흔들리지 않게 (둘 다 있어야 해요) */
+body{word-break:keep-all;overflow-wrap:anywhere;font-family:var(--font);-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}
+h1,h2,h3{letter-spacing:-.025em}
+button,a,label,input{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+
+/* 사이트 메뉴 (PC: 위쪽 띠) */
+.snav{background:#162940;color:#fff;font-family:var(--font)}
+.snav .in{position:relative;max-width:1180px;margin:0 auto;padding:0 20px;display:flex;align-items:center;gap:4px;height:66px}
+.snav a{position:relative;color:#c3cfdd;text-decoration:none;font-weight:600;font-size:15px;height:38px;display:flex;align-items:center;padding:0 16px;border-radius:99px;transition:color .2s,background .2s}
+.snav a:hover{color:#fff}
+.snav a[aria-current]{color:#fff;background:rgba(255,255,255,.13)}
+.snav .logo{color:#fff;font-size:24px;font-weight:800;letter-spacing:-.03em;margin-right:auto;padding:0}
+.snav a:focus-visible{outline:2px solid #e8743b;outline-offset:2px}
+.snav svg,.snav .hm{display:none}
+
+/* 휴대폰: 앱처럼 아래쪽 탭 */
+@media(max-width:760px){
+  body{padding-bottom:calc(64px + env(safe-area-inset-bottom,0px))}
+  body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);background:var(--head);z-index:35}
+  .snav{position:fixed;inset:auto 0 0;z-index:30;padding-bottom:env(safe-area-inset-bottom,0px);background:color-mix(in srgb,var(--card) 88%,transparent);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);border-top:1px solid var(--line)}
+  .snav .in{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;height:63px;padding:0}
+  .snav .in::before{content:"";position:absolute;top:7px;left:calc((var(--i,0) + .5) * 100% / 3 - 30px);width:60px;height:31px;border-radius:99px;background:var(--acc-soft);transition:left .42s var(--spring)}
+  .snav .logo{display:none}
+  .snav a,.snav .hm{display:flex;flex-direction:column;justify-content:flex-start;gap:4px;height:63px;padding:11px 0 0;border-radius:0;font-size:12px;line-height:1.2;color:var(--mute)}
+  .snav a:hover{color:var(--mute)}
+  .snav a[aria-current]{color:var(--acc);background:none;font-weight:700}
+  .snav svg{display:block;width:23px;height:23px;transition:transform .35s var(--spring)}
+  .snav a[aria-current] svg{transform:scale(1.08)}
+  .snav a:active svg{transform:scale(.85)}
+}
+
+/* 일정 알림 띠 (Hoop 화면에서도 보여요) */
+.alm{position:fixed;z-index:60;top:calc(12px + env(safe-area-inset-top,0px));left:max(12px,50% - 220px);right:max(12px,50% - 220px);display:flex;align-items:flex-start;border-radius:22px;background:var(--card);color:var(--ink);box-shadow:0 0 0 2px var(--acc),0 18px 50px rgba(10,16,24,.3);font-family:var(--font);animation:almin .5s var(--out)}
+.alm button{border:0;background:none;color:inherit;font:inherit;cursor:pointer}
+.alm .alm-go{flex:1;min-width:0;display:grid;gap:10px;padding:14px 0 14px 18px;text-align:left}
+.alm b{display:block;font-size:17px;font-weight:700;letter-spacing:-.02em;overflow-wrap:anywhere}
+.alm small{display:block;font-size:14px;color:var(--mute);overflow-wrap:anywhere}
+.alm em{font-style:normal;font-size:14px;font-weight:600;color:var(--acc)}
+.alm .alm-x{flex:none;width:48px;height:48px;color:var(--mute)}
+@keyframes almin{from{opacity:0;transform:translateY(-60px)}}
+
+/* 움직임: .enter는 화면에 들어올 때 잠깐만 붙어요 */
+@keyframes rise{from{opacity:0;transform:translateY(18px)}}
+@keyframes fade{from{opacity:0}}
+@keyframes fromR{from{opacity:0;transform:translateX(36px)}}
+@keyframes fromL{from{opacity:0;transform:translateX(-36px)}}
+@keyframes popin{from{opacity:0;transform:scale(.6)}}
+@keyframes growx{from{transform:scaleX(0)}}
+@keyframes growy{from{transform:scaleY(0)}}
+@keyframes tick{0%{transform:scale(.7)}55%{transform:scale(1.22)}}
+@keyframes drop{0%{transform:translateY(-190px) rotate(-120deg)}38%{transform:translateY(0) rotate(-40deg)}56%{transform:translateY(-46px) rotate(-20deg)}74%{transform:translateY(0) rotate(-6deg)}86%{transform:translateY(-12px)}}
+.pop{animation:tick .38s var(--out)}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
