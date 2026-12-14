@@ -22,7 +22,7 @@ const clone = o => JSON.parse(JSON.stringify(o));
 const KEY = "vplan.hoop.v1", OLDKEY = "hoop2.v1";   // OLDKEY는 따로 쓰는 hoop2 앱의 칸: 처음 한 번 읽기만 하고 절대 쓰지 않음
 function defaultState(){
   return {
-    v:2, level:"b", days:4, onboarded:false,
+    v:2, level:"b", days:0, onboarded:false,
     plan:null, drills:{}, logs:{}, tests:[], analyses:[],
     rewards:[
       {id:"r1", name:"좋아하는 음료 한 잔", cost:300},
@@ -46,7 +46,8 @@ const HOOP_COL = id => "data/users/" + id + "/lists/hoop";
 function setSync(state){
   const el = $("sync"); if(!el) return;
   const map = {local:["이 기기에만 저장",""], loading:["불러오는 중…",""], slow:["계정 연결이 느려요","warn"], synced:["계정에 저장됨","on"], error:["저장 실패 · 기기에 보관 중","warn"]};
-  const [t,c] = map[state] || map.local; el.className = "sync " + c; el.innerHTML = "<i></i>" + t;
+  let [t,c] = map[state] || map.local;
+  if(state==="local" && window.vsync?.on()){ t = window.vsync.label(); c = t==="계정에 저장됨" ? "on" : ""; } el.className = "sync " + c; el.innerHTML = "<i></i>" + t;
 }
 function partsOf(){
   const {logs, analyses, ...main} = S;
@@ -56,7 +57,7 @@ function partsOf(){
 }
 let flushing = false, again = false;
 async function flush(){
-  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {}
+  saveLocalNow();
   if(!DB) return;
   if(flushing){ again = true; return; }
   flushing = true;
@@ -73,7 +74,7 @@ async function flush(){
   flushing = false;
   if(again){ again = false; flush(); }
 }
-function saveLocalNow(){ try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {} }
+function saveLocalNow(){ try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {} window.vsync?.touch(); }
 /* 이 기기에는 바로 저장하고, 계정(db)에는 0.7초 모아서 저장 */
 function save(){ saveLocalNow(); clearTimeout(saveT); saveT = setTimeout(()=>{ saveT = null; flush(); }, 700); }
 function saveNow(){ clearTimeout(saveT); saveT = null; flush(); }
@@ -106,7 +107,7 @@ async function connectAccount(){
       S = Object.assign(defaultState(), clone(main), {logs:clone(logs), analyses:clone(analyses)});
       S.settings = Object.assign(defaultState().settings, S.settings || {});
       S.seen = Object.assign({rank:0,badges:[]}, S.seen || {});
-      if(!S.plan) S.plan = buildPlan(S.level||"b", S.days||4);
+      fixPlan();
       try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {}
       renderAll();
     }
@@ -126,17 +127,43 @@ function allDrills(){
   const ids = new Set([...Object.keys(DRILLS), ...Object.keys(S.drills)]);
   return [...ids].map(drill).filter(Boolean);
 }
-function buildPlan(level, days){
-  const lay = WEEK_LAYOUT[days];
-  return { level, days, sessions: lay.types.map((t,i)=>({
-    id: uid("s"), type:t, title: SESSION_TYPES[t].title, why: SESSION_TYPES[t].why, dow: lay.dows[i],
-    items: TEMPLATES[level][t].map(([d,min])=>({d, min, on:true}))
-  }))};
+/* 플랜: {v:4, level, days, sessions:[훈련하는 요일마다 하나], saved:{요일: 쉬는 날로 바꾸며 넣어 둔 세션}}. 처음에는 비어 있어요 */
+const emptyPlan = level => ({v:4, level:level||"b", days:0, sessions:[], saved:{}});
+/* 예전 버전이 채워 준 세션(종류가 S·H·C·R·I·W)은 고쳤어도 비우고, 직접 만든 세션(X)만 남겨요. 비우기 전 플랜은 S.planOld에 보관해요 */
+function fixPlan(){
+  const p = S.plan;
+  if(!p || !Array.isArray(p.sessions)){ S.plan = emptyPlan(S.level); return; }
+  p.saved = p.saved || {}; if(p.v===4) return;
+  const mine = s => s && !SESSION_TYPES[s.type];
+  if(p.sessions.some(s=>!mine(s))) S.planOld = clone(p);
+  p.sessions = p.sessions.filter(mine); for(const k of Object.keys(p.saved)) if(!mine(p.saved[k])) delete p.saved[k];
+  p.v = 4; p.days = p.sessions.length;
 }
-if(!S.plan) S.plan = buildPlan(S.level, S.days);
+fixPlan();
 function sessionFor(date){
   const dow = parse(date).getDay();
   return S.plan.sessions.find(s=>s.dow===dow) || null;
+}
+const liveItems = s => s ? s.items.filter(i=>i.on && drill(i.d)) : [];
+/* 이름을 안 정했으면 시간이 많은 종류로 이름을 만들어요 (예: 슈팅 · 핸들링) */
+function sessTitle(s){
+  if(s.title) return s.title;
+  const n = {}; for(const i of liveItems(s)){ const c = drill(i.d).cat; if(c!=="warm" && c!=="recover") n[c] = (n[c]||0)+i.min; }
+  return Object.keys(n).sort((a,b)=>n[b]-n[a]).slice(0,2).map(c=>CATS[c]?.name).filter(Boolean).join(" · ") || (s.items.length ? "가벼운 훈련" : "훈련");
+}
+/* 화면에 보여 줄 그날의 세션: 지난 날이나 플랜에서 지운 날은 기록할 때의 구성(snap)으로 */
+function viewSess(date){
+  const L = S.logs[date], s = sessionFor(date);
+  if(L && L.snap && L.snap.length && (date<TODAY_S || !liveItems(s).length)) return {id:null, title:L.title, why:"", items:L.snap.map(i=>({...i, on:true}))};
+  return s;
+}
+/* 훈련하는 날 켜고 끄기. 꺼도 넣어 둔 훈련은 보관했다가 다시 켜면 돌아와요 */
+function setTrain(dow, on){
+  const P = S.plan, k = P.sessions.findIndex(s=>s.dow===dow);
+  if(on && k<0){ P.sessions.push(P.saved[dow] || {id:uid("s"), type:"X", title:"", why:"", dow, from:TODAY_S, items:[]}); delete P.saved[dow]; }
+  if(!on && k>=0){ const s = P.sessions.splice(k,1)[0]; if(s.items.length) P.saved[dow] = s; }
+  P.days = P.sessions.length; S.onboarded = true; save();
+  return P.sessions.find(s=>s.dow===dow);
 }
 function sessMins(s){ return s.items.filter(i=>i.on && drill(i.d)).reduce((a,i)=>a+i.min,0); }
 function plannedWeekMins(){ return S.plan.sessions.reduce((a,s)=>a+sessMins(s),0); }
@@ -145,7 +172,7 @@ function plannedWeekMins(){ return S.plan.sessions.reduce((a,s)=>a+sessMins(s),0
 function logFor(date, create){
   if(!S.logs[date] && create){
     const s = sessionFor(date);
-    S.logs[date] = {sid:s?.id||null, title:s?.title||"자유 훈련", items:{}, mins:{}, feel:null, effort:null, memo:"", skipped:false,
+    S.logs[date] = {sid:s?.id||null, title:s?sessTitle(s):"자유 훈련", items:{}, mins:{}, feel:null, effort:null, memo:"", skipped:false,
       snap: s ? s.items.filter(i=>i.on && drill(i.d)).map(i=>({d:i.d, min:i.min})) : []};
   }
   return S.logs[date] || null;
@@ -156,17 +183,17 @@ function dayStats(date){
   const s = sessionFor(date);
   // 지난 날짜는 그날 시작할 때의 세션 구성(snap)으로 계산 → 나중에 플랜을 고쳐도 과거 완료 기록이 바뀌지 않음
   const past = date < TODAY_S && L && L.snap;
-  if(!s && !L) return null;
-  const items = past ? L.snap : (s ? s.items.filter(i=>i.on && drill(i.d)) : []);
+  if(!L && (!liveItems(s).length || (s.from && date<s.from))) return null;   // 계획을 만들기 전 날짜는 세지 않아요
+  const live = liveItems(s), items = past || (!live.length && L && L.snap) ? L.snap : live;
   const total = items.reduce((a,i)=>a+i.min,0) || 0;
-  if(!L) return {mins:0,total,pct:0,status:"none",planned:!!s};
+  if(!L) return {mins:0,total,pct:0,status:"none",planned:true};
   let mins = 0, allDone = items.length>0;
   for(const i of items){ const it = L.items[i.d]; if(it && it.done) mins += (L.mins[i.d] ?? i.min); else allDone = false; }
   // 플랜에서 빠진 훈련이라도 그날 완료했던 것은 시간에 포함
   for(const [d,it] of Object.entries(L.items)){ if(it.done && !items.find(i=>i.d===d)) mins += (L.mins[d] ?? 0); }
   const pct = total ? clamp(mins/total,0,1) : (mins>0?1:0);
   const status = L.skipped ? "skip" : (allDone ? "done" : mins>0 ? "part" : "none");
-  return {mins,total,pct,status,planned:!!s || !!past};
+  return {mins,total,pct,status,planned:items.length>0};
 }
 function weekStats(mon){
   let mins=0, done=0, planned=0;
@@ -259,14 +286,15 @@ function recommendedLevel(){
 let tab = "today";
 let weekMon = mondayOf(TODAY);
 let sel = TODAY_S;
-let planSub = "plan";
+let planSub = "plan", planDow = TODAY.getDay(), planEdit = false, planOpen = -1, recLv = null, recType = null;   // planDow: 요일별 설정에서 보는 요일, planEdit: 수정 중, planOpen: 시간·순서를 펼친 훈련
 let libCat = "all", libQ = "";
 let growthRange = 12;
 
 /* ---------- 공통 컴포넌트 ---------- */
-function toast(msg){
+function toast(msg, undo){
   const t = $("toast"); t.textContent = msg; t.hidden = false;
-  clearTimeout(t._t); t._t = setTimeout(()=>t.hidden=true, 2200);
+  if(undo){ const b = document.createElement("button"); b.textContent = "되돌리기"; b.onclick = ()=>{ t.hidden = true; undo(); }; t.append(b); }
+  clearTimeout(t._t); t._t = setTimeout(()=>t.hidden=true, undo?7000:2200);
 }
 function catTag(c){ const k = CATS[c]||CATS.shoot; return `<span class="cat"><i style="background:${k.color}"></i>${esc(k.name)}</span>`; }
 function lvTags(lv){ return [...(lv||"")].map(l=>LEVELS[l]).filter(Boolean).join("·"); }
@@ -303,7 +331,7 @@ function play(el, cls){ if(el) el.classList.add(cls); }
 /* ---------- 헤더 ---------- */
 function renderHeader(){
   const X = computeXP();
-  $("lvPill").textContent = LEVELS[S.plan.level] + " · 주 " + S.plan.days + "일";
+  $("lvPill").textContent = LEVELS[S.plan.level] + " · 주 " + S.plan.sessions.length + "일";
   $("xpPill").textContent = (X.xp).toLocaleString() + " XP";
 }
 
@@ -335,17 +363,18 @@ function renderToday(){
     <div class="view" id="dayView">${dayHTML()}</div>`;
 }
 function dayHTML(){
-  const d = parse(sel), s = sessionFor(sel), L = S.logs[sel];
+  const d = parse(sel), s = viewSess(sel), L = S.logs[sel];
   const dateTxt = `${d.getMonth()+1}월 ${d.getDate()}일 ${DOW[d.getDay()]}요일`;
   let welcome = "";
   if(!S.onboarded){
-    welcome = `<div class="welcome"><div class="eyebrow">Hoop에 오신 걸 환영해요</div><h2>내 수준에 맞는 플랜부터 정해요</h2><p class="why" style="color:var(--ink)">셀프 테스트로 초급·중급·고급을 확인하거나, 바로 레벨과 주당 훈련 일수를 골라 시작할 수 있어요. 지금은 <b>${LEVELS[S.plan.level]} · 주 ${S.plan.days}일</b> 플랜이에요.</p><div class="row"><button class="btn primary" data-act="goto" data-tab="growth">셀프 테스트 하기</button><button class="btn" data-act="open-setup">레벨·일수 고르기</button><button class="btn ghost" data-act="dismiss-welcome">나중에</button></div></div>`;
+    welcome = `<div class="welcome"><div class="eyebrow">Hoop에 오신 걸 환영해요</div><h2>훈련하는 날부터 정해요</h2><div class="row"><button class="btn primary" data-act="open-setup">훈련하는 날 선택</button><button class="btn" data-act="goto" data-tab="growth">셀프 테스트</button><button class="btn ghost" data-act="dismiss-welcome">나중에</button></div></div>`;
   }
   if(L && L.legacy){
     return welcome + `<div class="dayhead"><div class="eyebrow">${dateTxt}</div><h1>ver1 기록</h1><p class="why">이전 앱에서 가져온 기록이에요 · ${L.legacyMins}분${L.memo?` · 메모: ${esc(L.memo)}`:""}</p></div>`;
   }
-  if(!s){
-    return welcome + `<div class="restcard"><div class="eyebrow">${dateTxt}</div><h1>쉬는 날</h1><p class="why">회복도 훈련이에요. 가벼운 스트레칭, 산책, 물 충분히, 잘 자기.</p><button class="btn sm" data-act="goto" data-tab="plan">이 요일에 세션 추가하기</button></div>`;
+  if(!s || !s.items.some(i=>drill(i.d))){
+    const none = !S.plan.sessions.some(x=>x.items.length);
+    return welcome + `<div class="restcard"><div class="eyebrow">${dateTxt}</div><h1>${s?"훈련이 비어 있어요":none?"아직 훈련 계획이 없어요":"쉬는 날"}</h1>${s||none?"":`<p class="why">가벼운 스트레칭, 산책, 물 충분히, 잘 자기.</p>`}<button class="btn ${s||none?"primary":"sm"}" data-act="plan-day" data-dow="${d.getDay()}">${DOW[d.getDay()]}요일 훈련 추가</button></div>`;
   }
   const st = dayStats(sel);
   const items = s.items.filter(i=>drill(i.d));
@@ -353,9 +382,9 @@ function dayHTML(){
   return welcome + `
     <div class="dayhead" style="display:flex;flex-direction:column;gap:5px">
       <div class="eyebrow">${dateTxt} · ${LEVELS[S.plan.level]}</div>
-      <h1>${esc(s.title)}</h1>
-      <p class="why">${esc(s.why||"")}</p>
-      <div class="row">${chip}<button class="btn ghost sm" data-act="edit-session" data-sid="${s.id}">세션 편집</button></div>
+      <h1>${esc(sessTitle(s))}</h1>
+      ${s.why?`<p class="why">${esc(s.why)}</p>`:""}
+      <div class="row">${chip}${s.id?`<button class="btn ghost sm" data-act="plan-day" data-dow="${s.dow}">훈련 수정</button>`:""}</div>
     </div>
     <ul class="drills">${items.map(i=>drillRowHTML(i, L)).join("")}</ul>
     <div class="panel">
@@ -380,7 +409,7 @@ function drillRowHTML(i, L){
   }
   return `<li class="drill${on?" on":""}${i.on?"":" off"}">
     <button class="check" data-act="toggle-drill" data-d="${i.d}" aria-pressed="${on}" aria-label="${esc(dr.name)} 완료">${CHECK_SVG}</button>
-    <div class="body"><button class="nm" data-act="drill-info" data-d="${i.d}">${nameYT(dr)}</button><div class="cue">${i.on?esc(dr.cues):"오늘 세션에서 해제됨"}</div>${i.on?log:""}</div>
+    <div class="body"><button class="nm" data-act="drill-info" data-d="${i.d}">${nameYT(dr)}</button><div class="cue">${i.on?esc(dr.cues):"꺼 둔 훈련"}</div>${i.on?log:""}</div>
     <div class="side"><span class="min">${i.min}분</span>${i.on?`<button class="tbtn" data-act="timer" data-d="${i.d}" data-min="${i.min}" aria-label="${esc(dr.name)} 타이머 시작">▶<span class="tl"> 타이머</span></button>`:""}</div></li>`;
 }
 function scaleHTML(name, opts, val){
@@ -449,7 +478,7 @@ function drillInfo(id, ctx){
     ${dr.cues?`<div class="callout"><b>핵심 포인트</b><br>${esc(dr.cues)}</div>`:""}
     ${dr.mistakes?`<div class="callout warn"><b>자주 하는 실수</b><br>${esc(dr.mistakes)}</div>`:""}
     <p class="small muted">기록 방식: ${LOGS[dr.log]||"기록 없음"}${inPlan?` · 플랜 포함: ${inPlan}`:" · 지금 플랜에는 없어요"}</p>
-    <div class="row"><button class="btn" data-act="edit-drill" data-d="${id}">이 훈련 편집</button><button class="btn" data-act="add-to-session-pick" data-d="${id}">세션에 추가</button></div>`);
+    <div class="row"><button class="btn" data-act="edit-drill" data-d="${id}">이 훈련 편집</button><button class="btn" data-act="add-to-session-pick" data-d="${id}">요일에 추가</button></div>`);
 }
 
 /* ============================================================
@@ -458,44 +487,86 @@ function drillInfo(id, ctx){
 function renderPlan(){
   const v = $("v-plan");
   v.innerHTML = `<div class="view">
-    <div class="seg" role="tablist"><button class="${planSub==="plan"?"on":""}" data-act="plan-sub" data-s="plan">주간 플랜</button><button class="${planSub==="lib"?"on":""}" data-act="plan-sub" data-s="lib">훈련 라이브러리</button></div>
-    <div id="planBody">${planSub==="plan"?planHTML():libHTML()}</div></div>`;
+    <div class="seg" role="tablist">${[["plan","주간"],["day","요일별 설정"],["lib","라이브러리"]].map(([k,n])=>`<button role="tab" aria-selected="${planSub===k}" class="${planSub===k?"on":""}" data-act="plan-sub" data-s="${k}">${n}</button>`).join("")}</div>
+    <div id="planBody">${planSub==="plan"?planHTML():planSub==="day"?dayPlanHTML():libHTML()}</div></div>`;
+}
+const WEEK = [1,2,3,4,5,6,0];
+const planSess = dow => S.plan.sessions.find(s=>s.dow===dow);
+/* 월~일 띠. 누르면 요일별 설정에서 그 요일을 열어요 */
+function stripHTML(cur){
+  return `<div class="pdays">${WEEK.map(d=>{ const s = planSess(d), on = cur===d;
+    return `<button class="pday${s?"":" rest"}${cur==null&&d===TODAY.getDay()?" now":""}${on?" sel":""}" data-act="plan-day" data-dow="${d}" ${on?`aria-current="true"`:""} aria-label="${DOW[d]}요일 ${s?sessMins(s)+"분":"휴식"}"><b>${DOW[d]}</b><span>${s?sessMins(s)?sessMins(s)+"분":"0분":"휴식"}</span></button>`; }).join("")}</div>`;
 }
 function planHTML(){
-  const P = S.plan;
-  const sorted = [...P.sessions].sort((a,b)=>((a.dow+6)%7)-((b.dow+6)%7));
-  const rest = [1,2,3,4,5,6,0].filter(d=>!P.sessions.some(s=>s.dow===d)).map(d=>DOW[d]).join("·");
-  return `<div style="display:flex;flex-direction:column;gap:14px">
+  const P = S.plan, list = WEEK.map(planSess).filter(s=>s && s.items.length), m = plannedWeekMins();
+  return `<div class="plan">
     <div class="panel">
-      <div class="panel-h"><div><div class="eyebrow">기본 플랜</div><h2>${LEVELS[P.level]} · 주 ${P.days}일 · 주 ${plannedWeekMins()}분</h2></div><button class="btn sm" data-act="open-setup">레벨·일수 바꾸기</button></div>
-      <p class="why">휴식: ${rest||"없음"} · 세션 이름, 요일, 훈련, 시간 모두 직접 바꿀 수 있어요. 스위치로 훈련을 잠시 해제할 수도 있어요.</p>
+      <div class="panel-h"><div><h2>${LEVELS[P.level]} · 주 ${P.sessions.length}일</h2><span class="small muted">일주일에 ${m}분</span></div><button class="btn sm" data-act="open-setup">훈련하는 날</button></div>
+      ${stripHTML()}
     </div>
-    ${sorted.map(sessHTML).join("")}
-    <button class="btn block" data-act="add-session">+ 세션 추가</button>
+    ${list.map(sessHTML).join("") || `<div class="restcard"><h1>아직 훈련이 없어요</h1><button class="btn primary" data-act="plan-day" data-dow="${(WEEK.find(d=>planSess(d)))??TODAY.getDay()}">훈련 추가</button></div>`}
+    ${list.length?`<button class="btn block" data-act="bulk-del" data-all="1">일괄 삭제</button>`:""}
     <p class="src">세션 구조: The Hoop Sage 주간 루틴 · 드릴과 영상: BALLKICKZ 채널 외</p></div>`;
 }
+const mixHTML = s => { const on = liveItems(s); return on.length ? `<div class="mix" aria-hidden="true">${on.map(i=>`<i style="flex:${i.min};background:${(CATS[drill(i.d).cat]||CATS.shoot).color}"></i>`).join("")}</div>` : ""; };
+/* 주간: 읽기만 하는 카드 */
 function sessHTML(s){
-  const used = S.plan.sessions.map(x=>x.dow);
-  return `<article class="sess" id="sess-${s.id}">
-    <div class="sess-h">
-      <select class="dow" data-act="sess-dow" data-sid="${s.id}" aria-label="요일" style="appearance:none;-webkit-appearance:none;text-align:center;padding:0;font-family:var(--f-display);font-size:18px;font-weight:700;color:var(--rim);background:var(--rim-soft);border:0;width:40px;height:36px;border-radius:10px">${[1,2,3,4,5,6,0].map(d=>`<option value="${d}" ${d===s.dow?"selected":""}>${DOW[d]}${used.includes(d)&&d!==s.dow?"*":""}</option>`).join("")}</select>
-      <div class="tt"><b>${esc(s.title)}</b><span>${sessMins(s)}분 · 훈련 ${s.items.filter(i=>i.on).length}개</span></div>
-      <button class="btn sm ghost" data-act="sess-rename" data-sid="${s.id}">이름</button>
-    </div>
-    <ul class="items">${s.items.map((it,k)=>itemHTML(s,it,k)).join("") || `<li class="item"><span class="muted small">훈련이 없어요. 아래에서 추가하세요.</span></li>`}</ul>
-    <div class="sess-f"><button class="btn sm" data-act="add-item" data-sid="${s.id}">+ 훈련 추가</button><button class="btn sm ghost" data-act="sess-del" data-sid="${s.id}">세션 삭제</button></div>
-  </article>`;
+  return `<article class="sess">
+    <div class="sess-h"><span class="pdow">${DOW[s.dow]}</span>
+      <div class="tt"><b>${esc(sessTitle(s))}</b><span>${sessMins(s)}분 · 훈련 ${liveItems(s).length}개</span></div>
+      <button class="btn sm" data-act="plan-day" data-dow="${s.dow}">수정</button></div>
+    ${mixHTML(s)}
+    <ul class="items">${s.items.map(it=>rowHTML(s,it)).join("")}</ul></article>`;
+}
+/* 요일별 설정: 훈련하는 날 켜기 → 내 훈련 → 추천 훈련 */
+function dayPlanHTML(){
+  const d = planDow, s = planSess(d), ed = planEdit && s && s.items.length;
+  return `<div class="plan">
+    ${stripHTML(d)}
+    <article class="sess">
+      <button class="dayset${s?" on":""}" data-act="day-on" role="switch" aria-checked="${!!s}" aria-label="${DOW[d]}요일에 훈련하기"><b>${DOW[d]}요일</b><span>${s?"✓ 훈련하는 날":"쉬는 날"}</span></button>
+      ${!s ? "" : `${s.items.length ? `<div class="sess-h"><div class="tt"><b>${esc(sessTitle(s))}</b><span>${sessMins(s)}분 · 훈련 ${liveItems(s).length}개</span></div><button class="btn sm${ed?" primary":""} edbtn" data-act="sess-edit">${ed?"완료":"수정"}</button></div>
+      ${ed?`<div class="edtools"><button class="btn sm" data-act="sess-rename">이름 변경</button><button class="btn sm" data-act="sess-copy">다른 요일에 복사</button></div>`:mixHTML(s)}
+      <ul class="items">${s.items.map((it,k)=>(ed?itemHTML:rowHTML)(s,it,k)).join("")}</ul>` : `<p class="none">아래 추천에서 고르거나 직접 추가해 주세요.</p>`}
+      <div class="sess-f"><button class="btn" data-act="add-item">+ 훈련 추가</button>${s.items.length?`<button class="btn" data-act="bulk-del">일괄 삭제</button>`:""}</div>`}
+    </article>
+    ${s?recHTML(s):""}</div>`;
+}
+/* ---------- 추천 훈련: 레벨과 주제에 맞는 목록만 보여 주고, 넣는 건 사용자가 + 로 ---------- */
+const RECS = {S:"슈팅", H:"드리블·마무리", C:"수비·체력", I:"실전", W:"약점 슈팅", R:"회복"};
+const recList = (lv, t) => TEMPLATES[lv][t].map(([d,min])=>({d, min})).filter(i=>{ const x = drill(i.d); return x && !x.hidden; });
+/* 처음 보여 줄 주제: 이번 주 다른 요일에 가장 적게 들어 있는 것 */
+function bestType(dow, lv){
+  const have = new Set(S.plan.sessions.filter(s=>s.dow!==dow).flatMap(s=>s.items.map(i=>i.d)));
+  const score = t => { const l = recList(lv,t).filter(i=>!["warm","recover"].includes(drill(i.d).cat)); return l.length ? l.filter(i=>have.has(i.d)).length/l.length : 1; };
+  return ["S","H","C","I","W"].reduce((a,t)=>score(t)<score(a)?t:a, "S");
+}
+function recHTML(s){
+  const lv = recLv || S.plan.level, best = bestType(s.dow, lv), t = recType || best, list = recList(lv, t);
+  return `<div class="panel rec"><h2>추천 훈련</h2>
+    <div class="seg">${["b","i","a"].map(l=>`<button class="${lv===l?"on":""}" aria-pressed="${lv===l}" data-act="rec-lv" data-l="${l}">${LEVELS[l]}</button>`).join("")}</div>
+    <div class="libfilter">${Object.entries(RECS).map(([k,n])=>`<button class="${t===k?"on":""}" aria-pressed="${t===k}" data-act="rec-type" data-t="${k}">${n}${k===best?" ★":""}</button>`).join("")}</div>
+    <ul class="reclist">${list.map(i=>{ const dr = drill(i.d), has = s.items.some(x=>x.d===i.d);
+      return `<li><button class="prow" data-act="drill-info" data-d="${i.d}"><i style="background:${(CATS[dr.cat]||CATS.shoot).color}"></i><span class="pn"><b>${nameYT(dr)}</b><small>${esc((CATS[dr.cat]||CATS.shoot).name)} · ${i.min}분</small></span></button><button class="plus${has?" on":""}" data-act="rec-add" data-d="${i.d}" data-min="${i.min}" aria-pressed="${has}" aria-label="${esc(dr.name)} ${has?"빼기":"추가"}">${has?"✓":"+"}</button></li>`; }).join("")}</ul>
+    <p class="src">★ 이번 주 계획에 가장 적은 종류예요.</p></div>`;
+}
+function rowHTML(s,it){
+  const dr = drill(it.d);
+  if(!dr) return "";
+  return `<li><button class="prow${it.on?"":" off"}" data-act="drill-info" data-d="${it.d}"><i style="background:${(CATS[dr.cat]||CATS.shoot).color}"></i><span class="pn"><b>${nameYT(dr)}</b><small>${esc((CATS[dr.cat]||CATS.shoot).name)}</small></span><span class="pm num">${it.on?it.min+"분":"꺼짐"}</span></button></li>`;
 }
 function itemHTML(s,it,k){
   const dr = drill(it.d);
   if(!dr) return "";
+  const at = `data-k="${k}"`, nm = esc(dr.name), open = planOpen===k;
   return `<li class="item${it.on?"":" off"}">
-    <button class="sw${it.on?" on":""}" data-act="item-on" data-sid="${s.id}" data-k="${k}" role="switch" aria-checked="${it.on}" aria-label="${esc(dr.name)} 사용"></button>
-    <button class="inm" data-act="drill-info" data-d="${it.d}"><b>${nameYT(dr)}</b>${catTag(dr.cat)}</button>
-    <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">
-      <div class="stepper"><button data-act="item-min" data-sid="${s.id}" data-k="${k}" data-n="-5" aria-label="5분 줄이기">−</button><span>${it.min}분</span><button data-act="item-min" data-sid="${s.id}" data-k="${k}" data-n="5" aria-label="5분 늘리기">+</button></div>
-      <div class="stepper"><button data-act="item-move" data-sid="${s.id}" data-k="${k}" data-n="-1" aria-label="위로">↑</button><button data-act="item-move" data-sid="${s.id}" data-k="${k}" data-n="1" aria-label="아래로">↓</button><button data-act="item-del" data-sid="${s.id}" data-k="${k}" aria-label="빼기">✕</button></div>
-    </div></li>`;
+    <button class="tog${it.on?" on":""}" data-act="item-on" ${at} role="switch" aria-checked="${it.on}" aria-label="${nm} 사용"><b>${nameYT(dr)}</b><span>${it.on?"켜짐":"꺼짐"}</span></button>
+    <button class="mb num" data-act="item-open" ${at} aria-expanded="${open}" aria-label="${nm} ${it.min}분, 시간과 순서">${it.min}분<svg viewBox="0 0 12 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 1l5 5 5-5"/></svg></button>
+    <button class="del" data-act="item-del" ${at} aria-label="${nm} 삭제">삭제</button>
+    ${open?`<div class="tools">
+      <div class="stepper"><button data-act="item-min" ${at} data-n="-5" aria-label="5분 줄이기" ${it.min<=5?"disabled":""}>−</button><span class="num">${it.min}분</span><button data-act="item-min" ${at} data-n="5" aria-label="5분 늘리기">+</button></div>
+      <div class="stepper"><button data-act="item-move" ${at} data-n="-1" aria-label="위로" ${k?"":"disabled"}>↑</button><button data-act="item-move" ${at} data-n="1" aria-label="아래로" ${k<s.items.length-1?"":"disabled"}>↓</button></div>
+    </div>`:""}</li>`;
 }
 function libHTML(){
   const list = allDrills().filter(d => (libCat==="all" || d.cat===libCat) && (!libQ || (d.name+d.cues+(d.how||[]).join(" ")).toLowerCase().includes(libQ.toLowerCase())));
@@ -512,27 +583,49 @@ function findSess(id){ return S.plan.sessions.find(s=>s.id===id); }
 function rerenderPlan(){ const y = window.scrollY; renderPlan(); window.scrollTo(0,y); renderHeader(); }
 
 function openSetup(){
-  let lv = S.plan.level, dy = S.plan.days;
   const rec = recommendedLevel();
   const body = () => `
-    <p class="why">레벨과 주당 일수를 고르면 그에 맞는 기본 플랜으로 바뀌어요. 지금 플랜에서 직접 고친 내용은 새 플랜으로 덮어써져요(훈련 기록은 그대로 남아요).</p>
-    <div><h3 style="margin-bottom:8px">레벨${rec?` <span class="chip lv">테스트 추천: ${LEVELS[rec]}</span>`:""}</h3>
-    <div class="seg">${["b","i","a"].map(l=>`<button class="${lv===l?"on":""}" data-pick-lv="${l}">${LEVELS[l]}</button>`).join("")}</div>
-    <p class="small muted" style="margin-top:6px">${{b:"기본 슛 폼·양손 레이업·기초 핸들링 위주",i:"3점·풀업·콤보 드리블·투맨게임 입문",a:"코너3·스텝백·투볼·컨택 피니시·고급 투맨게임"}[lv]}</p></div>
-    <div><h3 style="margin-bottom:8px">주당 훈련 일수</h3>
-    <div class="seg">${[3,4,5,6].map(n=>`<button class="${dy===n?"on":""}" data-pick-dy="${n}">주 ${n}일</button>`).join("")}</div>
-    <p class="small muted" style="margin-top:6px">기본 요일: ${WEEK_LAYOUT[dy].dows.map(d=>DOW[d]).join("·")} (나중에 세션별로 바꿀 수 있어요)<br>세션: ${WEEK_LAYOUT[dy].types.map(t=>SESSION_TYPES[t].title).join(" / ")}</p></div>
-    <button class="btn primary block" data-pick-apply>이 플랜으로 시작</button>`;
-  openSheet("레벨 · 주당 일수", body(), el=>{
+    <div><h3 style="margin-bottom:8px">훈련하는 날</h3>
+    <div class="pdays">${WEEK.map(d=>{ const on = !!planSess(d); return `<button class="pday${on?" sel":" rest"}" data-pick-dow="${d}" aria-pressed="${on}" aria-label="${DOW[d]}요일"><b>${DOW[d]}</b><span>${on?"훈련":"휴식"}</span></button>`; }).join("")}</div></div>
+    <div><h3 style="margin-bottom:8px">내 레벨${rec?` <span class="chip lv">테스트 결과: ${LEVELS[rec]}</span>`:""}</h3>
+    <div class="seg">${["b","i","a"].map(l=>`<button class="${S.plan.level===l?"on":""}" data-pick-lv="${l}">${LEVELS[l]}</button>`).join("")}</div>
+    <p class="small muted" style="margin-top:6px">${{b:"기본 슛 폼·양손 레이업·기초 핸들링 위주",i:"3점·풀업·콤보 드리블·투맨게임 입문",a:"코너3·스텝백·투볼·컨택 피니시·고급 투맨게임"}[S.plan.level]}</p></div>
+    <button class="btn primary block" data-pick-apply>완료</button>`;
+  openSheet("훈련 설정", body(), el=>{
     el.addEventListener("click", e=>{
       const b = e.target.closest("button"); if(!b) return;
-      if(b.dataset.pickLv){ lv = b.dataset.pickLv; el.innerHTML = body(); }
-      else if(b.dataset.pickDy){ dy = +b.dataset.pickDy; el.innerHTML = body(); }
-      else if(b.hasAttribute("data-pick-apply")){
-        S.plan = buildPlan(lv, dy); S.level = lv; S.days = dy; S.onboarded = true; save();
-        closeSheet(); toast(`${LEVELS[lv]} · 주 ${dy}일 플랜으로 바꿨어요.`); renderAll();
-      }
+      if(b.dataset.pickDow){ const d = +b.dataset.pickDow; setTrain(d, !planSess(d)); el.innerHTML = body(); el.querySelector(`[data-pick-dow="${d}"]`).focus(); }
+      else if(b.dataset.pickLv){ setLevel(b.dataset.pickLv); el.innerHTML = body(); }
+      else if(b.hasAttribute("data-pick-apply")){ S.onboarded = true; save(); closeSheet(); const f = WEEK.find(d=>planSess(d) && !planSess(d).items.length); if(f!=null) openDay(f); else renderAll(); return; }
+      renderAll();
     });
+  });
+}
+/* 레벨은 추천 목록만 바꿔요. 넣어 둔 훈련은 그대로 */
+function setLevel(l){ S.plan.level = S.level = l; recLv = recType = null; save(); }
+function openDay(dow){ tab = "plan"; planSub = "day"; planDow = dow; planEdit = false; planOpen = -1; recType = null; if(location.hash!=="#plan") history.replaceState(null,"","#plan"); renderAll(); window.scrollTo(0,0); }
+/* 일괄 삭제: 고른 요일들의 훈련에서 체크한 것만 지워요 */
+function bulkDel(dows){
+  const list = dows.map(planSess).filter(s=>s && s.items.length);
+  openSheet(dows.length>1 ? "일괄 삭제" : `${DOW[dows[0]]}요일 일괄 삭제`, `
+    <label class="delrow all"><input type="checkbox" data-delall>전체 선택</label>
+    ${list.map(s=>`${dows.length>1?`<h3>${DOW[s.dow]}요일</h3>`:""}<div class="dellist">${s.items.map((i,k)=>{ const dr = drill(i.d); return dr?`<label class="delrow"><input type="checkbox" data-del="${s.dow}-${k}"><span>${esc(dr.name)}</span><small>${i.min}분</small></label>`:""; }).join("")}</div>`).join("")}
+    <button class="btn block red" data-delgo disabled>삭제</button>`, el=>{
+    const box = () => [...el.querySelectorAll("[data-del]")], go = el.querySelector("[data-delgo]"), all = el.querySelector("[data-delall]");
+    el.addEventListener("change", e=>{ if(e.target===all) box().forEach(x=>x.checked = all.checked);
+      const n = box().filter(x=>x.checked).length; all.checked = n===box().length; go.disabled = !n; go.textContent = n?`${n}개 삭제`:"삭제"; });
+    go.addEventListener("click", ()=>{
+      const ids = new Set(box().filter(x=>x.checked).map(x=>x.dataset.del)), before = clone(S.plan);
+      for(const s of list){ s.items = s.items.filter((i,k)=>drill(i.d) && !ids.has(s.dow+"-"+k)); if(!s.items.length) s.title = s.why = ""; }
+      planEdit = false; save(); closeSheet(); rerenderPlan();
+      toast(`${ids.size}개를 삭제했어요.`, ()=>{ S.plan = before; save(); rerenderAfterPlanChange(); });
+    });
+  });
+}
+function copyDay(s){
+  openSheet(`${DOW[s.dow]}요일 훈련 복사`, `<div class="lib">${WEEK.filter(d=>d!==s.dow).map(d=>{ const x = planSess(d); return `<button class="libitem" data-cp="${d}"><div><b>${DOW[d]}요일</b><div class="meta small muted">${x?x.items.length?`훈련 ${x.items.length}개`:"비어 있음":"휴식"}</div></div><span class="small" style="font-weight:700;color:var(--rim)">+ 추가</span></button>`; }).join("")}</div>`, el=>{
+    el.addEventListener("click", e=>{ const b = e.target.closest("[data-cp]"); if(!b) return; const d = +b.dataset.cp, t = setTrain(d, true); let n = 0;
+      for(const i of s.items) if(!t.items.some(x=>x.d===i.d)){ t.items.push({...i}); n++; } if(!t.title && s.title) t.title = s.title; save(); closeSheet(); toast(n?`${DOW[d]}요일에 ${n}개를 추가했어요.`:"이미 모두 들어 있어요."); rerenderAfterPlanChange(); });
   });
 }
 function pickDrillFor(sid){
@@ -544,7 +637,7 @@ function pickDrillFor(sid){
       <div class="lib">${list.map(d=>{ const has = s.items.some(i=>i.d===d.id); return `<button class="libitem" data-pick="${d.id}" ${has?"disabled":""}><div style="min-width:0"><b>${esc(d.name)}</b><div class="meta">${catTag(d.cat)}<span class="small muted">${lvTags(d.lv)} · ${d.min}분</span></div></div><span class="small ${has?"muted":""}" style="color:${has?"":"var(--rim)"};font-weight:700">${has?"추가됨":"+ 추가"}</span></button>`; }).join("")}</div>
       <button class="btn block" data-pick-new>+ 목록에 없는 새 훈련 만들기</button>`;
   };
-  openSheet(`${DOW[s.dow]}요일 세션에 훈련 추가`, body(), el=>{
+  openSheet(`${DOW[s.dow]}요일에 훈련 추가`, body(), el=>{
     el.addEventListener("click", e=>{
       const b = e.target.closest("button"); if(!b) return;
       if(b.dataset.pc){ cat = b.dataset.pc; el.innerHTML = body(); }
@@ -604,8 +697,8 @@ function editDrill(id, addToSid){
 }
 function addToSessionPick(d){
   const dr = drill(d);
-  openSheet(`‘${dr.name}’ 추가할 세션`, `<div class="lib">${[...S.plan.sessions].sort((a,b)=>((a.dow+6)%7)-((b.dow+6)%7)).map(s=>{ const has = s.items.some(i=>i.d===d); return `<button class="libitem" data-addto="${s.id}" ${has?"disabled":""}><div><b>${DOW[s.dow]} · ${esc(s.title)}</b><div class="meta small muted">${sessMins(s)}분</div></div><span class="small" style="font-weight:700;color:${has?"var(--muted)":"var(--rim)"}">${has?"이미 있음":"+ 추가"}</span></button>`; }).join("")}</div>`, el=>{
-    el.addEventListener("click", e=>{ const b = e.target.closest("[data-addto]"); if(!b) return; const s = findSess(b.dataset.addto); s.items.push({d, min:dr.min, on:true}); save(); closeSheet(); toast(`${DOW[s.dow]}요일 세션에 추가했어요.`); rerenderAfterPlanChange(); });
+  openSheet(`‘${dr.name}’ 추가할 요일`, `<div class="lib">${WEEK.map(w=>{ const s = planSess(w), has = !!s && s.items.some(i=>i.d===d); return `<button class="libitem" data-addto="${w}" ${has?"disabled":""}><div><b>${DOW[w]}요일</b><div class="meta small muted">${s?`${esc(sessTitle(s))} · ${sessMins(s)}분`:"휴식"}</div></div><span class="small" style="font-weight:700;color:${has?"var(--muted)":"var(--rim)"}">${has?"추가됨":"+ 추가"}</span></button>`; }).join("")}</div>`, el=>{
+    el.addEventListener("click", e=>{ const b = e.target.closest("[data-addto]"); if(!b) return; const w = +b.dataset.addto; setTrain(w, true).items.push({d, min:dr.min, on:true}); save(); closeSheet(); toast(`${DOW[w]}요일에 추가했어요.`); rerenderAfterPlanChange(); });
   });
 }
 
@@ -620,7 +713,7 @@ function renderGrowth(){
   const meter = l => `<div class="lvmeter">${["b","i","a"].map(x=>`<span class="${l && "bia".indexOf(x)<="bia".indexOf(l)?"on":""}"></span>`).join("")}</div>`;
   v.innerHTML = `<div class="view">
     <div><div class="eyebrow">셀프 테스트 · 성장 기록</div><h1>내 실력은 지금 어디쯤?</h1></div>
-    ${rec ? `<div class="panel" style="flex-direction:row;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap"><div><span class="small muted">테스트 기준 추천 레벨</span><h2>${LEVELS[rec]}${rec!==S.plan.level?` <span class="chip part">지금 플랜: ${LEVELS[S.plan.level]}</span>`:` <span class="chip done">플랜과 일치</span>`}</h2></div>${rec!==S.plan.level?`<button class="btn primary sm" data-act="apply-rec" data-l="${rec}">${LEVELS[rec]} 플랜으로 바꾸기</button>`:""}</div>`:""}
+    ${rec ? `<div class="panel" style="flex-direction:row;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap"><div><span class="small muted">테스트 기준 추천 레벨</span><h2>${LEVELS[rec]}${rec!==S.plan.level?` <span class="chip part">지금: ${LEVELS[S.plan.level]}</span>`:` <span class="chip done">내 레벨과 일치</span>`}</h2></div>${rec!==S.plan.level?`<button class="btn primary sm" data-act="apply-rec" data-l="${rec}">내 레벨 변경</button>`:""}</div>`:""}
     <div class="tests">
       <button class="tcard" data-act="test" data-t="shoot"><span class="eyebrow">슈팅 테스트</span>${lastS?`<div class="big">${lastS.score}<small>/100</small></div>${meter(lastS.level)}<span class="small muted">${LEVELS[lastS.level]} · ${md(parse(lastS.date))}</span>`:`<div class="big muted">—</div>${meter(null)}<span class="small muted">골밑·자유투·미드·3점 70개</span>`}<span class="btn sm primary" style="margin-top:4px">${lastS?"다시 테스트":"테스트 시작"}</span></button>
       <button class="tcard" data-act="test" data-t="dribble"><span class="eyebrow">드리블 테스트</span>${lastD?`<div class="big">${lastD.score}<small>/100</small></div>${meter(lastD.level)}<span class="small muted">${LEVELS[lastD.level]} · ${md(parse(lastD.date))}</span>`:`<div class="big muted">—</div>${meter(null)}<span class="small muted">파운드·크로스·콘·약손·기술</span>`}<span class="btn sm primary" style="margin-top:4px">${lastD?"다시 테스트":"테스트 시작"}</span></button>
@@ -726,7 +819,7 @@ function finishTest(type, raw, r){
     <div class="row" style="align-items:baseline"><span class="num" style="font-size:40px;font-weight:600">${r.score}</span><span class="muted">/100</span><span class="chip lv" style="font-size:14px">${LEVELS[r.level]}</span>${prev?`<span class="chip ${r.score>=prev.score?"done":"part"}">지난번 대비 ${r.score>=prev.score?"+":""}${r.score-prev.score}</span>`:""}</div>
     ${Object.entries(r.parts).map(([k,v])=>`<div class="row small"><span style="width:56px">${names[k]}</span><div class="bar"><span style="width:${Math.round(v)}%"></span></div><span class="num" style="width:36px;text-align:right">${Math.round(v)}</span></div>`).join("")}
     <p class="why">가장 약한 항목은 <b>${names[weakest[0]]}</b>이에요. 추천 훈련: <button class="btn sm" data-act="drill-info-close" data-d="${tipDrill}">${esc(drill(tipDrill)?.name||"")}</button></p>
-    ${r.level!==S.plan.level?`<button class="btn primary block" data-act="apply-rec" data-l="${r.level}">${LEVELS[r.level]} 플랜으로 바꾸기</button>`:`<p class="small muted">지금 플랜(${LEVELS[S.plan.level]})과 같은 레벨이에요.</p>`}
+    ${r.level!==S.plan.level?`<button class="btn primary block" data-act="apply-rec" data-l="${r.level}">내 레벨을 ${LEVELS[r.level]}으로 변경</button>`:`<p class="small muted">지금 내 레벨(${LEVELS[S.plan.level]})과 같아요.</p>`}
   </div>`;
   $("testForm").hidden = true;
   if(tab==="growth") renderGrowth(); renderHeader(); checkCelebrate();
@@ -914,7 +1007,7 @@ function renderRewards(){
     <div class="rank"><div class="medal">${ri+1}</div><div style="min-width:0"><span class="small muted">현재 등급</span><b>${cur[1]}</b><div class="bar" style="margin:8px 0 4px"><span style="width:${Math.round(prog*100)}%"></span></div><span class="small muted num">${X.xp.toLocaleString()} XP${nxt?` · ${nxt[1]}까지 ${(nxt[0]-X.xp).toLocaleString()} XP`:" · 최고 등급"}</span></div></div>
     <div class="stats"><div class="stat"><b>${coins.toLocaleString()}</b><span>쓸 수 있는 코인</span></div><div class="stat"><b>${perfectStreak()}</b><span>퍼펙트 위크 연속</span></div><div class="stat"><b>${badges.filter(b=>b.got).length}/${badges.length}</b><span>배지</span></div></div>
     <div class="panel"><div class="panel-h"><h2>나만의 보상</h2><span class="small muted">코인 = 모은 XP − 쓴 코인</span></div>
-      ${S.rewards.map(r=>`<div class="rewardrow"><div style="min-width:0"><b>${esc(r.name)}</b><div class="small muted num">${r.cost.toLocaleString()} 코인</div></div><button class="btn sm ${coins>=r.cost?"primary":""}" data-act="redeem" data-id="${r.id}" ${coins>=r.cost?"":"disabled"}>${coins>=r.cost?"받기":`${(r.cost-coins).toLocaleString()} 남음`}</button><button class="btn sm ghost" data-act="del-reward" data-id="${r.id}" aria-label="보상 삭제">✕</button></div>`).join("") || `<p class="why">보상을 추가해 보세요.</p>`}
+      ${S.rewards.map(r=>`<div class="rewardrow"><div style="min-width:0"><b>${esc(r.name)}</b><div class="small muted num">${r.cost.toLocaleString()} 코인</div></div><button class="btn sm ${coins>=r.cost?"primary":""}" data-act="redeem" data-id="${r.id}" ${coins>=r.cost?"":"disabled"}>${coins>=r.cost?"받기":`${(r.cost-coins).toLocaleString()} 남음`}</button><button class="btn sm ghost xbtn" data-act="del-reward" data-id="${r.id}" aria-label="보상 삭제">✕</button></div>`).join("") || `<p class="why">보상을 추가해 보세요.</p>`}
       <form id="rewardForm" class="row"><input type="text" id="rw-name" placeholder="보상 이름 (예: 치킨)" class="grow" style="flex:1 1 150px" maxlength="40" required aria-label="보상 이름"><input type="number" id="rw-cost" placeholder="코인" min="10" step="10" style="width:90px" required aria-label="필요 코인"><button class="btn" type="submit">추가</button></form>
       ${S.redeemed.length?`<details><summary class="small" style="cursor:pointer">받은 보상 ${S.redeemed.length}개</summary>${[...S.redeemed].reverse().map(r=>`<div class="small muted" style="padding:4px 0">${r.date} · ${esc(r.name)} (−${r.cost})</div>`).join("")}</details>`:""}
     </div>
@@ -962,15 +1055,24 @@ window.hoopBackup = {
     for(const [k,v] of Object.entries(clone(d))) if(v!=null) S[k] = v;
     S.settings = Object.assign(base.settings, S.settings); delete S.settings.apiKey;
     S.seen = Object.assign({rank:0,badges:[]}, S.seen);
-    if(!S.plan) S.plan = buildPlan(S.level||"b", S.days||4);
+    fixPlan();
     for(const L of Object.values(S.logs)) if(!L.legacy) L.mins = L.mins || {};
     saveNow(); renderAll();
-  }
+  },
+  /* 계정 연동(sync.js): 화면을 닫지 않고 기록만 바꿔요. 적는 중이거나 창·타이머가 열려 있으면 busy */
+  sync(d){
+    S = Object.assign(defaultState(), d); S.settings = Object.assign(defaultState().settings, S.settings); delete S.settings.apiKey;
+    fixPlan();
+    for(const L of Object.values(S.logs)) if(!L.legacy) L.mins = L.mins || {};
+    saveLocalNow(); const y = window.scrollY; renderAll(); if(!HV.hidden) window.scrollTo(0,y);
+  },
+  busy(){ return !!timer || !!$("scrim") || coach.busy || (HV.contains(document.activeElement) && document.activeElement.matches("input,textarea,select")); },
+  status(){ if(!DB) setSync("local"); }
 };
 function openSettings(){
   openSheet("설정", `
     <div class="panel"><h2>저장</h2>
-      <p class="why">${DB ? "기록은 내 Claude 계정에 저장돼요. 폰·PC 어디서 열어도 같은 기록이 보이고, 나만 볼 수 있어요." : "지금은 이 브라우저에만 저장돼요. 가끔 아래에서 백업 파일을 만들어 두세요."}</p>
+      <p class="why">${DB ? "기록은 내 Claude 계정에 저장돼요. 폰·PC 어디서 열어도 같은 기록이 보이고, 나만 볼 수 있어요." : window.vsync?.on() ? "기록은 로그인한 계정에 저장돼요. 백업을 불러오거나 초기화하면 같은 계정의 다른 기기에도 적용돼요." : "지금은 이 브라우저에만 저장돼요. 가끔 아래에서 백업 파일을 만들어 두세요."}</p>
     </div>
     <div class="panel"><h2>백업</h2>
       <p class="why">계획표와 Hoop 기록을 파일 하나로 보관해요. 예전 Hoop!.ver2 백업 파일도 불러올 수 있어요.</p>
@@ -992,7 +1094,7 @@ function openSettings(){
       if(a==="key-del"){ try{ localStorage.removeItem(AIKEY); }catch(err){} closeSheet(); toast("API 키를 지웠어요."); if(tab==="coach") renderCoach(); }
       if(a==="copy"){ try{ await navigator.clipboard.writeText(plannerBackup.json()); $("bk-msg").textContent = "백업 내용을 복사했어요. 메모장 등에 붙여 넣어 두세요."; }catch(err){ $("bk-msg").textContent = "복사가 막혀 있어요. ‘백업 파일 저장’을 써 주세요."; } }
       if(a==="reset"){
-        if(b.dataset.confirm){ S = defaultState(); S.migratedV1 = true; S.plan = buildPlan("b",4); saveNow(); closeSheet(); toast("초기화했어요."); renderAll(); }
+        if(b.dataset.confirm){ S = defaultState(); S.migratedV1 = true; S.plan = emptyPlan("b"); saveNow(); closeSheet(); toast("초기화했어요."); renderAll(); }
         else { b.dataset.confirm = "1"; b.textContent = "정말 지우기 (다시 누르기)"; }
       }
     });
@@ -1040,12 +1142,12 @@ HV.addEventListener("click", async e=>{
     case "sel-day": { const r = d.date>=sel; sel = d.date; renderToday(); play($("dayView"), r?"swapR":"swapL"); break; }
     case "week": weekMon = addDays(weekMon, 7*(+d.n)); sel = ymd(weekMon); if(ymd(mondayOf(TODAY))===ymd(weekMon)) sel = TODAY_S; renderToday(); play(document.querySelector("#v-today .days"), +d.n>0?"swapR":"swapL"); play($("dayView"), "swap"); break;
     case "toggle-drill": {
-      const L = logFor(sel,true); const it = L.items[d.d] = L.items[d.d]||{}; it.done = !it.done; if(it.done){ L.skipped = false; const s = sessionFor(sel); const x = s?.items.find(i=>i.d===d.d); if(x) L.mins[d.d] = x.min; }
+      const L = logFor(sel,true); const it = L.items[d.d] = L.items[d.d]||{}; it.done = !it.done; if(it.done){ L.skipped = false; const s = viewSess(sel); const x = s?.items.find(i=>i.d===d.d); if(x) L.mins[d.d] = x.min; }
       touchLog(); afterLogChange();
       if(it.done) play(document.querySelector(`#v-today .check[data-d="${CSS.escape(d.d)}"]`), "pop");
       const st = dayStats(sel); if(st.status==="done" && it.done) toast(`세션 완료! +${st.mins+20} XP`); break; }
     case "scale": { const L = logFor(sel,true); const k = d.scale; L[k] = String(L[k])===d.v ? null : +d.v; b.parentElement.querySelectorAll("button").forEach(x=>{ const on = String(L[k])===x.dataset.v; x.classList.toggle("on",on); x.setAttribute("aria-checked",on); }); touchLog(); break; }
-    case "all-done": { const s = sessionFor(sel); if(!s) break; const L = logFor(sel,true); s.items.filter(i=>i.on).forEach(i=>{ L.items[i.d] = Object.assign(L.items[i.d]||{}, {done:true}); L.mins[i.d] = i.min; }); L.skipped = false; touchLog(); afterLogChange(); toast(`세션 완료! +${dayStats(sel).mins+20} XP`); break; }
+    case "all-done": { const s = viewSess(sel); if(!s) break; const L = logFor(sel,true); s.items.filter(i=>i.on).forEach(i=>{ L.items[i.d] = Object.assign(L.items[i.d]||{}, {done:true}); L.mins[i.d] = i.min; }); L.skipped = false; touchLog(); afterLogChange(); toast(`세션 완료! +${dayStats(sel).mins+20} XP`); break; }
     case "skip": { const L = logFor(sel,true); L.skipped = !L.skipped; if(L.skipped) Object.values(L.items).forEach(it=>it.done=false); touchLog(); afterLogChange(); break; }
     case "timer": startTimer(d.d, +d.min); break;
     case "timer-stop": stopTimer(); break;
@@ -1055,27 +1157,31 @@ HV.addEventListener("click", async e=>{
     case "edit-drill": editDrill(d.d); break;
     case "new-drill": editDrill(null); break;
     case "add-to-session-pick": addToSessionPick(d.d); break;
-    case "edit-session": tab = "plan"; planSub = "plan"; renderAll(); setTimeout(()=>$("sess-"+d.sid)?.scrollIntoView({behavior:"smooth",block:"start"}),50); break;
-    case "plan-sub": planSub = d.s; renderPlan(); play($("planBody"), d.s==="lib"?"swapR":"swapL"); break;
+    case "plan-day": openDay(+d.dow); break;
+    case "day-on": { const s = setTrain(planDow, !planSess(planDow)); planEdit = false; recType = null; rerenderPlan(); document.querySelector("[data-act=day-on]").focus({preventScroll:true}); toast(`${DOW[planDow]}요일: ${s?"훈련하는 날":"쉬는 날"}`); break; }
+    case "sess-edit": planEdit = !planEdit; planOpen = -1; rerenderPlan(); document.querySelector(".edbtn").focus({preventScroll:true}); break;
+    case "sess-copy": copyDay(planSess(planDow)); break;
+    case "rec-lv": recLv = d.l; recType = recType || bestType(planDow, recLv); rerenderPlan(); break;
+    case "rec-type": recType = d.t; rerenderPlan(); break;
+    case "rec-add": { const s = planSess(planDow); recType = recType || bestType(planDow, recLv||S.plan.level); const k = s.items.findIndex(i=>i.d===d.d), y = b.getBoundingClientRect().top;
+      if(k>=0) s.items.splice(k,1); else s.items.push({d:d.d, min:+d.min, on:true}); save(); rerenderPlan();
+      const n = document.querySelector(`.rec [data-act=rec-add][data-d="${CSS.escape(d.d)}"]`); window.scrollBy({top:n.getBoundingClientRect().top-y, behavior:"instant"}); n.focus({preventScroll:true}); break; }
+    case "bulk-del": bulkDel(d.all ? WEEK : [planDow]); break;
+    case "plan-sub": planEdit = false; recType = null; planSub = d.s; renderPlan(); play($("planBody"), d.s==="plan"?"swapL":"swapR"); break;
     case "lib-cat": libCat = d.c; renderPlan(); break;
-    case "add-item": pickDrillFor(d.sid); break;
-    case "item-on": { const s = findSess(d.sid); const it = s.items[+d.k]; it.on = !it.on; save(); rerenderPlan(); break; }
-    case "item-min": { const s = findSess(d.sid); const it = s.items[+d.k]; it.min = clamp(it.min + (+d.n), 5, 120); save(); rerenderPlan(); break; }
-    case "item-move": { const s = findSess(d.sid); const k = +d.k, j = k + (+d.n); if(j<0||j>=s.items.length) break; [s.items[k], s.items[j]] = [s.items[j], s.items[k]]; save(); rerenderPlan(); break; }
-    case "item-del": { const s = findSess(d.sid); const it = s.items.splice(+d.k,1)[0]; save(); rerenderPlan(); toast(`‘${drill(it.d)?.name||"훈련"}’을 뺐어요.`); break; }
+    case "add-item": pickDrillFor(planSess(planDow).id); break;
+    case "item-open": planOpen = planOpen===+d.k ? -1 : +d.k; rerenderPlan(); document.querySelector(`.mb[data-k="${d.k}"]`)?.focus({preventScroll:true}); break;
+    case "item-on": { const s = planSess(planDow); const it = s.items[+d.k]; it.on = !it.on; save(); rerenderPlan(); break; }
+    case "item-min": { const s = planSess(planDow); const it = s.items[+d.k]; it.min = clamp(it.min + (+d.n), 5, 120); save(); rerenderPlan(); break; }
+    case "item-move": { const s = planSess(planDow); const k = +d.k, j = k + (+d.n); if(j<0||j>=s.items.length) break; [s.items[k], s.items[j]] = [s.items[j], s.items[k]]; planOpen = j; save(); rerenderPlan(); break; }
+    case "item-del": { const s = planSess(planDow), before = clone(S.plan), it = s.items.splice(+d.k,1)[0]; planOpen = -1; if(!s.items.length){ s.title = s.why = ""; planEdit = false; } save(); rerenderPlan();
+      toast(`‘${drill(it.d)?.name||"훈련"}’ 삭제`, ()=>{ S.plan = before; save(); rerenderAfterPlanChange(); }); break; }
     case "sess-rename": {
-      const s = findSess(d.sid);
-      openSheet("세션 편집", `<form id="sessForm" style="display:flex;flex-direction:column;gap:12px"><label class="f">세션 이름<input type="text" id="sf-title" maxlength="30" value="${esc(s.title)}" required></label><label class="f">설명<textarea id="sf-why" rows="3">${esc(s.why||"")}</textarea></label><button class="btn primary" type="submit">저장</button></form>`, ()=>{
-        $("sessForm").addEventListener("submit", ev=>{ ev.preventDefault(); s.title = $("sf-title").value.trim()||s.title; s.why = $("sf-why").value.trim(); save(); closeSheet(); rerenderPlan(); });
+      const s = planSess(planDow);
+      openSheet("이름 변경", `<form id="sessForm" style="display:flex;flex-direction:column;gap:12px"><label class="f">이름<input type="text" id="sf-title" maxlength="30" value="${esc(s.title)}" placeholder="${esc(sessTitle({...s,title:""}))}"></label><label class="f">설명<textarea id="sf-why" rows="3">${esc(s.why||"")}</textarea></label><button class="btn primary" type="submit">저장</button></form>`, ()=>{
+        $("sessForm").addEventListener("submit", ev=>{ ev.preventDefault(); s.title = $("sf-title").value.trim(); s.why = $("sf-why").value.trim(); save(); closeSheet(); rerenderPlan(); });
       }); break; }
-    case "sess-del": {
-      if(!b.dataset.confirm){ b.dataset.confirm = "1"; b.textContent = "정말 삭제(다시 누르기)"; b.classList.add("danger"); break; }
-      S.plan.sessions = S.plan.sessions.filter(s=>s.id!==d.sid); S.plan.days = S.plan.sessions.length; save(); rerenderPlan(); toast("세션을 지웠어요."); break; }
-    case "add-session": {
-      const free = [1,2,3,4,5,6,0].find(x=>!S.plan.sessions.some(s=>s.dow===x));
-      if(free==null){ toast("모든 요일에 세션이 있어요."); break; }
-      S.plan.sessions.push({id:uid("s"), type:"X", title:"새 세션", why:"직접 만든 세션이에요.", dow:free, items:[]}); S.plan.days = S.plan.sessions.length; save(); rerenderPlan(); toast(`${DOW[free]}요일에 새 세션을 만들었어요.`); break; }
-    case "apply-rec": { closeSheet(); S.plan = buildPlan(d.l, S.plan.days); S.level = d.l; S.onboarded = true; save(); toast(`${LEVELS[d.l]} 플랜으로 바꿨어요.`); renderAll(); break; }
+    case "apply-rec": { closeSheet(); setLevel(d.l); toast(`추천 훈련이 ${LEVELS[d.l]}에 맞춰져요.`); renderAll(); break; }
     case "test": openTest(d.t); break;
     case "del-test": S.tests.splice(+d.i,1); save(); renderGrowth(); renderHeader(); break;
     case "range": growthRange = +d.n; renderGrowth(); break;
@@ -1111,12 +1217,6 @@ HV.addEventListener("input", e=>{
 });
 HV.addEventListener("change", e=>{
   const t = e.target;
-  if(t.dataset.act==="sess-dow"){
-    const s = findSess(t.dataset.sid); const nd = +t.value;
-    const other = S.plan.sessions.find(x=>x.dow===nd && x.id!==s.id);
-    if(other) other.dow = s.dow; // 요일 맞바꾸기
-    s.dow = nd; save(); rerenderPlan(); toast(other?`${DOW[nd]}요일 세션과 맞바꿨어요.`:`${DOW[nd]}요일로 옮겼어요.`);
-  }
   if(t.dataset.act==="video-file"){
     const f = t.files[0]; if(!f) return;
     if(coach.url) URL.revokeObjectURL(coach.url);
@@ -1155,17 +1255,17 @@ window.hoopCloseSheet = closeSheet;
 /* 홈 화면 카드용: 오늘(쉬는 날이면 다음) 세션 요약 */
 window.hoopToday = function(){
   const pick = s => s.items.filter(i=>i.on && drill(i.d));
-  const s = sessionFor(TODAY_S), L = S.logs[TODAY_S];
-  let today = {rest:true};
-  if(s){
+  const s = viewSess(TODAY_S), L = S.logs[TODAY_S];
+  let today = {rest:true, none:!S.plan.sessions.some(x=>liveItems(x).length)};
+  if(pick(s||{items:[]}).length){
     const st = dayStats(TODAY_S) || {mins:0,total:sessMins(s),status:"none"};
-    today = {rest:false, level:LEVELS[S.plan.level], title:s.title, status:st.status, mins:st.mins, total:st.total,
+    today = {rest:false, level:LEVELS[S.plan.level], title:sessTitle(s), status:st.status, mins:st.mins, total:st.total,
       items: pick(s).map(i=>({name:drill(i.d).name, min:i.min, done:!!(L && L.items[i.d] && L.items[i.d].done)}))};
   }
   let next = null;
   for(let k=1;k<=7;k++){
     const d = addDays(TODAY,k), n = sessionFor(ymd(d));
-    if(n){ next = {label:`${d.getMonth()+1}/${d.getDate()} ${DOW[d.getDay()]}요일`, title:n.title, total:sessMins(n), items: pick(n).map(i=>({name:drill(i.d).name, cat:drill(i.d).cat, min:i.min}))}; break; }
+    if(n && liveItems(n).length){ next = {label:`${d.getMonth()+1}/${d.getDate()} ${DOW[d.getDay()]}요일`, title:sessTitle(n), total:sessMins(n), items: pick(n).map(i=>({name:drill(i.d).name, cat:drill(i.d).cat, min:i.min}))}; break; }
   }
   return {today, next};
 };

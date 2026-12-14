@@ -4,7 +4,7 @@
   --font:"Pretendard Variable",Pretendard,system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;
   --page:light-dark(#f5f5f3,#0e131b); --card:light-dark(#fff,#19212d); --fill:light-dark(#f0f0ed,#232d3b);
   --ink:light-dark(#15202d,#eaeff5); --mute:light-dark(#626c78,#9ba7b5); --line:light-dark(#e6e6e1,#2b3645);
-  --navy:light-dark(#213a5a,#1d3350); --head:light-dark(#213a5a,#2a4a70); --acc:light-dark(#e8743b,#f2945f); --acc-soft:light-dark(#fdeadf,#3a2416);
+  --navy:light-dark(#213a5a,#1d3350); --head:light-dark(#213a5a,#2a4a70); --acc:light-dark(#e8743b,#f2945f); --acc-soft:light-dark(#fdeadf,#3a2416); --acct:light-dark(#b0461a,#f2945f);
   --shadow:0 1px 2px light-dark(rgba(21,32,45,.05),transparent),0 6px 20px light-dark(rgba(21,32,45,.05),transparent);
   --out:cubic-bezier(.2,.8,.2,1); --spring:cubic-bezier(.3,1.5,.5,1);
   --court-art:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 300' fill='none' stroke='%23fff' stroke-opacity='.08' stroke-width='3'%3E%3Cpath d='M400 20H330a130 130 0 0 0 0 260h70M400 95H250v110h150'/%3E%3Ccircle cx='250' cy='150' r='55'/%3E%3C/svg%3E");
@@ -35,7 +35,7 @@ button,a,label,input{touch-action:manipulation;-webkit-tap-highlight-color:trans
   .snav .logo{display:none}
   .snav a,.snav .hm{display:flex;flex-direction:column;justify-content:flex-start;gap:4px;height:63px;padding:11px 0 0;border-radius:0;font-size:12px;line-height:1.2;color:var(--mute)}
   .snav a:hover{color:var(--mute)}
-  .snav a[aria-current]{color:var(--acc);background:none;font-weight:700}
+  .snav a[aria-current]{color:var(--acct);background:none;font-weight:700}
   .snav svg{display:block;width:23px;height:23px;transition:transform .35s var(--spring)}
   .snav a[aria-current] svg{transform:scale(1.08)}
   .snav a:active svg{transform:scale(.85)}
@@ -46,8 +46,8 @@ button,a,label,input{touch-action:manipulation;-webkit-tap-highlight-color:trans
 .alm button{border:0;background:none;color:inherit;font:inherit;cursor:pointer}
 .alm .alm-go{flex:1;min-width:0;display:grid;gap:10px;padding:14px 0 14px 18px;text-align:left}
 .alm b{display:block;font-size:17px;font-weight:700;letter-spacing:-.02em;overflow-wrap:anywhere}
-.alm small{display:block;font-size:14px;color:var(--mute);overflow-wrap:anywhere}
-.alm em{font-style:normal;font-size:14px;font-weight:600;color:var(--acc)}
+.alm small{display:block;white-space:pre-line;font-size:14px;color:var(--mute);overflow-wrap:anywhere}
+.alm em{font-style:normal;font-size:14px;font-weight:600;color:var(--acct)}
 .alm .alm-x{flex:none;width:48px;height:48px;color:var(--mute)}
 @keyframes almin{from{opacity:0;transform:translateY(-60px)}}
 
