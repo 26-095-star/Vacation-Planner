@@ -525,3 +525,7 @@ ul.cls{list-style:none;padding:0;display:grid;gap:12px}
 #plgrid em{font-size:11px;letter-spacing:-.04em}#plgrid .pl{padding:0 7px}
 #plday{display:flex;align-items:center;gap:12px;margin:12px 0 4px}#plday b{font-size:20px;font-weight:800}
 #plback{display:flex;align-items:center;gap:4px;height:44px;padding:0 16px 0 10px;border:0;border-radius:99px;background:var(--fill);font-size:15px;font-weight:600}#plback svg{width:18px;height:18px}
+/* 요일 계획표에서 어떤 날짜에만 있는 계획 */
+.wdn{position:relative;display:block;width:calc(100% - 10px);margin:0 0 4px 10px;padding:4px 10px;min-height:30px;border:0;border-radius:9px;background:var(--fill);color:var(--mute);font-size:14px;line-height:1.4;text-align:left;overflow-wrap:anywhere}.wdn b{font-weight:700;color:var(--mc);font-variant-numeric:tabular-nums}
+.tib .tid{color:var(--mc);font-weight:600}
+@media (max-width:350px){.bktime{gap:5px}.bktime select{min-width:0;padding:0 4px 0 8px;font-size:15px}.bktime button{padding:0 10px;font-size:14px}}

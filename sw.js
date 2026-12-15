@@ -1,5 +1,5 @@
 /* 인터넷이 되면 항상 새 파일을 받고, 끊겼을 때만 저장해 둔 파일로 열어요 */
-const CACHE = "vacation-v40";
+const CACHE = "vacation-v41";
 const FILES = ["./", "index.html", "hoop-data.js", "hoop.js", "sync-config.js", "sync.js", "hoop.css", "app.css", "planner.css", "anthropic-sdk.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-180.png"];
 self.addEventListener("install", e => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); });
 self.addEventListener("activate", e => e.waitUntil(
